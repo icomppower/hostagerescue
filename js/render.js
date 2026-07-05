@@ -262,12 +262,101 @@ var Render = (function () {
         ctx.fillText('BREACH', wc.x * S + 7, wc.y * S + 3);
       }
     });
-    // pending target mode hint
-    if (game.mode) {
-      ctx.fillStyle = 'rgba(255,235,130,0.9)';
-      ctx.font = '600 13px ui-monospace, monospace';
-      ctx.fillText(game.mode === 'flash' ? 'CLICK FLASHBANG TARGET (ESC to cancel)' : 'CLICK A DRYWALL / BRICK WALL TO BREACH (ESC to cancel)', 12, 22);
-    }
+    drawToolHint(game);
+  }
+
+  function drawToolHint(game) {
+    if (!game.tool) return;
+    ctx.fillStyle = 'rgba(255,235,130,0.9)';
+    ctx.font = '600 13px ui-monospace, monospace';
+    ctx.fillText(game.tool === 'flash' ? 'CLICK FLASHBANG TARGET (ESC to cancel)' : 'CLICK A DRYWALL / BRICK WALL TO BREACH (ESC to cancel)', 12, 22);
+  }
+
+  // Commander Mode: authored routes with numbered waypoints, action tags,
+  // hold-for-orders markers. During execution, draws each operator's
+  // remaining waypoints and holding badges.
+  function drawCmd(st, game) {
+    var planning = st.cmd.phase === 'planning';
+    var draft = game.cmdDraft || {};
+    st.units.forEach(function (u) {
+      if (u.side !== 'op' || u.dead) return;
+      var sel = game.selOp === u.id;
+      var pl, startIdx;
+      if (planning) { pl = draft[u.id]; startIdx = 0; }
+      else {
+        pl = st.cmd.plans[u.id];
+        var pr = st.cmd.prog[u.id];
+        startIdx = pr ? pr.i : 0;
+      }
+      if (!pl || !pl.waypoints || startIdx >= pl.waypoints.length) return;
+      var a = sel ? 0.95 : 0.3;
+      // legs
+      ctx.setLineDash([5, 4]);
+      ctx.lineWidth = sel ? 2 : 1.2;
+      var prev = { x: u.x, y: u.y };
+      for (var i = startIdx; i < pl.waypoints.length; i++) {
+        var wp = pl.waypoints[i];
+        ctx.strokeStyle = (wp.run ? 'rgba(255,180,84,' : 'rgba(79,209,255,') + (a * 0.8) + ')';
+        ctx.beginPath();
+        ctx.moveTo(prev.x * S, prev.y * S);
+        if (planning && wp._path) wp._path.forEach(function (pp) { ctx.lineTo(pp.x * S, pp.y * S); });
+        else ctx.lineTo(wp.x * S, wp.y * S);
+        ctx.stroke();
+        prev = wp;
+      }
+      ctx.setLineDash([]);
+      // waypoint markers + tags
+      for (i = startIdx; i < pl.waypoints.length; i++) {
+        var wp2 = pl.waypoints[i];
+        var px = wp2.x * S, py = wp2.y * S;
+        var hold = wp2.tag === 'hold-for-orders';
+        if (sel && wp2.action === 'flash') {
+          ctx.strokeStyle = 'rgba(255,235,130,0.75)';
+          ctx.setLineDash([2, 3]);
+          ctx.lineWidth = 1.2;
+          ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(wp2.tx * S, wp2.ty * S); ctx.stroke();
+          ctx.setLineDash([]);
+          ctx.strokeStyle = '#ffeb82';
+          ctx.beginPath(); ctx.arc(wp2.tx * S, wp2.ty * S, 6, 0, Math.PI * 2); ctx.stroke();
+        }
+        if (sel && wp2.action === 'wallcharge') {
+          ctx.fillStyle = 'rgba(255,112,67,' + a + ')';
+          ctx.beginPath(); ctx.arc(wp2.wx * S, wp2.wy * S, 5, 0, Math.PI * 2); ctx.fill();
+        }
+        ctx.fillStyle = hold ? 'rgba(255,180,84,' + a + ')' : 'rgba(79,209,255,' + a + ')';
+        ctx.beginPath(); ctx.arc(px, py, 7, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#06121f';
+        ctx.font = '700 9px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillText(String(i + 1), px, py + 3);
+        if (sel) {
+          var tags = [];
+          if (wp2.action === 'breach') tags.push(wp2.method.toUpperCase() + ' DOOR');
+          if (wp2.action === 'flash') tags.push('FLASH');
+          if (wp2.action === 'wallcharge') tags.push('WALL CHARGE');
+          if (wp2.wait) tags.push('WAIT ' + wp2.wait + 's');
+          if (hold) tags.push('⏸ HOLD FOR ORDERS');
+          if (tags.length) {
+            ctx.fillStyle = hold ? 'rgba(255,180,84,0.95)' : 'rgba(79,209,255,0.9)';
+            ctx.font = '600 9px ui-monospace, monospace';
+            ctx.fillText(tags.join(' · '), px, py - 11);
+          }
+        }
+        ctx.textAlign = 'left';
+      }
+      // holding badge during execution
+      if (!planning) {
+        var pr2 = st.cmd.prog[u.id];
+        if (pr2 && pr2.stage === 'hold') {
+          ctx.fillStyle = '#ffb454';
+          ctx.font = '700 10px ui-monospace, monospace';
+          ctx.textAlign = 'center';
+          ctx.fillText('⏸ AWAITING ORDERS', u.x * S, (u.y - 0.8) * S);
+          ctx.textAlign = 'left';
+        }
+      }
+    });
+    drawToolHint(game);
   }
 
   function drawFx(st) {
@@ -389,7 +478,8 @@ var Render = (function () {
     drawFx(st);
     drawFog(st);
     drawGhosts(st);
-    if (!game.executing) drawPlans(st, game);
+    if (st.cmd) drawCmd(st, game);
+    else if (!game.executing) drawPlans(st, game);
   }
 
   return { init: init, draw: draw, toWorld: toWorld, S: S };

@@ -19,7 +19,7 @@ var Sim = (function () {
   };
 
   // ---------- state construction ----------
-  function makeState(seed) {
+  function makeState(seed, opts) {
     var st = {
       seed: seed, rng: RNG.make(seed), tick: 0, turn: 1,
       walls: MAPDEF.walls.map(function (w) { return { x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, mat: w.mat, breached: false }; }),
@@ -67,6 +67,7 @@ var Sim = (function () {
       });
     });
     buildGrid(st);
+    if (opts && opts.mode === 'commander') st.cmd = makeCmd();
     return st;
   }
 
@@ -1070,12 +1071,215 @@ var Sim = (function () {
   }
 
   function log(st, msg) {
-    st.logq.push('[T' + st.turn + '] ' + msg);
+    var pre = st.cmd ? '[' + (st.tick / 10).toFixed(1) + 's] ' : '[T' + st.turn + '] ';
+    st.logq.push(pre + msg);
+  }
+
+  // ---------- COMMANDER MODE (plan -> execute, decision-point gated) ----------
+  // Plans drive operators through the exact same primitives Tactical Mode uses
+  // (findPath/moveAlong, door plans, orders.flash, orders.wall). Player input is
+  // only accepted at the decision-point windows from the spec — validated here
+  // in the core via cmdOrder(), not in the UI. Cross-team timing offsets are
+  // authored into the plan as per-waypoint `wait` values, never improvised live.
+  //
+  // Plan {
+  //   operatorId,
+  //   waypoints: [{ x, y, action?: 'breach'|'flash'|'wallcharge', run?, wait?,
+  //                 tag?: 'hold-for-orders',
+  //                 door?/method? (breach) | tx?/ty? (flash) | seg?/wx?/wy? (wallcharge) }],
+  //   conditionals: [],           // step 3 — must be empty for now
+  //   goCodeGate: 'Alpha'|'Bravo'|'Charlie'|null   // step 2 — release gating
+  // }
+
+  var GO_CODES = { Alpha: true, Bravo: true, Charlie: true };
+  var WP_ACTIONS = { breach: true, flash: true, wallcharge: true };
+
+  function makeCmd() {
+    return {
+      phase: 'planning',   // 'planning' | 'executing'
+      plans: {},           // operatorId -> Plan
+      prog: {},            // operatorId -> { i, stage, waitT, acted, blockedN, retryAt, done }
+      pause: null,         // { kind: 'hold-for-orders', opIds: [] } — open decision point
+      allDone: false,
+      ordersLog: []        // { tick, order } — every accepted commander order (replayable)
+    };
+  }
+
+  function validatePlans(st, plans) {
+    if (!plans || typeof plans !== 'object') return 'No plans submitted.';
+    var ids = Object.keys(plans);
+    for (var k = 0; k < ids.length; k++) {
+      var u = byId(st, +ids[k]);
+      if (!u || u.side !== 'op') return 'Plan assigned to a non-operator.';
+      var pl = plans[ids[k]];
+      if (pl.goCodeGate != null && !GO_CODES[pl.goCodeGate]) return 'Unknown go-code "' + pl.goCodeGate + '".';
+      if (pl.conditionals && pl.conditionals.length) return 'Conditional orders are not implemented yet.';
+      if (!pl.waypoints) continue; // no waypoints — operator holds position, legal
+      var flashN = 0, chargeN = 0;
+      for (var i = 0; i < pl.waypoints.length; i++) {
+        var wp = pl.waypoints[i];
+        var lbl = u.name + ' waypoint ' + (i + 1);
+        if (!(isFinite(wp.x) && isFinite(wp.y)) || wp.x < 0 || wp.x > MAPDEF.W || wp.y < 0 || wp.y > MAPDEF.H)
+          return lbl + ' is out of bounds.';
+        if (wp.wait != null && !(isFinite(wp.wait) && wp.wait >= 0)) return lbl + ': bad wait time.';
+        if (wp.tag != null && wp.tag !== 'hold-for-orders') return lbl + ': unknown tag "' + wp.tag + '".';
+        if (wp.action == null) continue;
+        if (!WP_ACTIONS[wp.action]) return lbl + ': unknown action "' + wp.action + '".';
+        if (wp.action === 'breach') {
+          if (!(wp.door >= 0 && wp.door < st.doors.length)) return lbl + ': bad door.';
+          if (wp.method !== 'quiet' && wp.method !== 'kick' && wp.method !== 'charge') return lbl + ': bad breach method.';
+          if (wp.method === 'charge') chargeN++;
+        } else if (wp.action === 'flash') {
+          if (!(isFinite(wp.tx) && isFinite(wp.ty))) return lbl + ': flash has no target.';
+          flashN++;
+        } else if (wp.action === 'wallcharge') {
+          if (!(wp.seg >= 0 && wp.seg < st.walls.length)) return lbl + ': bad wall.';
+          if (!(isFinite(wp.wx) && isFinite(wp.wy))) return lbl + ': bad breach point.';
+          chargeN++;
+        }
+      }
+      if (flashN > u.flash) return u.name + ' plans ' + flashN + ' flashbangs but carries ' + u.flash + '.';
+      if (chargeN > u.charges) return u.name + ' plans ' + chargeN + ' charges but carries ' + u.charges + '.';
+    }
+    return null;
+  }
+
+  // The only legal player inputs, each tied to a decision-point window (spec §1).
+  // Anything else — or any of these outside its window — is rejected right here.
+  function cmdOrder(st, order) {
+    var c = st.cmd;
+    if (!c) return { ok: false, err: 'Not in Commander Mode.' };
+    if (st.over) return { ok: false, err: 'Mission is over.' };
+    var res;
+    if (order.type === 'commit') {
+      if (c.phase !== 'planning') res = { ok: false, err: 'Plans are locked — execution has begun.' };
+      else {
+        var err = validatePlans(st, order.plans);
+        if (err) res = { ok: false, err: err };
+        else {
+          c.plans = JSON.parse(JSON.stringify(order.plans));
+          st.units.forEach(function (u) {
+            if (u.side === 'op' && c.plans[u.id])
+              c.prog[u.id] = { i: 0, stage: 'travel', waitT: 0, acted: false, blockedN: 0, retryAt: -1, done: false };
+          });
+          c.phase = 'executing';
+          log(st, 'PLAN COMMITTED — commander execution running.');
+          res = { ok: true };
+        }
+      }
+    } else if (order.type === 'proceed') {
+      var p = c.prog[order.opId];
+      var u2 = byId(st, order.opId);
+      if (c.phase !== 'executing' || !p || p.stage !== 'hold')
+        res = { ok: false, err: 'No open request-orders window for that operator.' };
+      else {
+        cmdAdvance(p);
+        if (c.pause) {
+          c.pause.opIds = c.pause.opIds.filter(function (id) { return id !== order.opId; });
+          if (!c.pause.opIds.length) c.pause = null;
+        }
+        log(st, (u2 ? u2.name : '?') + ' — proceed. Executing next leg.');
+        res = { ok: true };
+      }
+    } else if (order.type === 'resume') {
+      // close the pause moment without releasing anyone — holders keep holding
+      // and their windows stay open (they hold until told to proceed).
+      if (!c.pause) res = { ok: false, err: 'Nothing to resume.' };
+      else { c.pause = null; res = { ok: true }; }
+    } else res = { ok: false, err: 'Illegal input — not a decision point.' };
+    if (res.ok) c.ordersLog.push({ tick: st.tick, order: JSON.parse(JSON.stringify(order)) });
+    return res;
+  }
+
+  function cmdAdvance(p) {
+    p.i++; p.stage = 'travel'; p.waitT = 0; p.acted = false; p.blockedN = 0; p.retryAt = -1;
+  }
+
+  function cmdTick(st) {
+    var c = st.cmd;
+    st.units.forEach(function (u) {
+      if (u.side !== 'op' || u.dead) return;
+      var plan = c.plans[u.id], p = c.prog[u.id];
+      if (!plan || !p) return;
+      var wp = plan.waypoints ? plan.waypoints[p.i] : null;
+      if (!wp) {
+        if (!p.done) { p.done = true; cmdCheckAllDone(st, c); }
+        return;
+      }
+      if (u.busy) return; // door/throw/charge in progress — the primitives own this
+      if (p.stage === 'travel') {
+        // keep the authored breach method on the door while this leg runs
+        if (wp.action === 'breach') st.doors[wp.door].plan = wp.method;
+        if (u.path.length) return;
+        if (GEOM.dist(u.x, u.y, wp.x, wp.y) < 0.5) { p.stage = 'act'; return; }
+        if (st.tick >= p.retryAt) {
+          var path = findPath(st, u.x, u.y, wp.x, wp.y);
+          if (path) { u.path = path; u.run = !!wp.run; p.blockedN = 0; }
+          else {
+            // unreachable waypoint = plan-authoring gap, NOT an input opportunity
+            // (spec §5). Keep retrying — a teammate's breach may open the route.
+            p.retryAt = st.tick + 20;
+            p.blockedN++;
+            if (p.blockedN === 3)
+              log(st, '⚠ ' + u.name + ' cannot reach waypoint ' + (p.i + 1) + ' — planning gap. Holding position, will keep trying.');
+          }
+        }
+        return;
+      }
+      if (p.stage === 'act') {
+        if (!p.acted) {
+          p.acted = true;
+          if (wp.action === 'flash') {
+            if (u.flash <= 0) log(st, u.name + ' has no flashbangs left — skipping.');
+            else if (GEOM.segBlocked(u.x, u.y, wp.tx, wp.ty, moveBlockers(st)))
+              log(st, '⚠ ' + u.name + ': no throwing lane to flash target — skipping.');
+            else u.orders.flash = { x: wp.tx, y: wp.ty };
+          } else if (wp.action === 'wallcharge') {
+            if (u.charges <= 0) log(st, u.name + ' has no charges left — skipping wall breach.');
+            else u.orders.wall = { seg: wp.seg, x: wp.wx, y: wp.wy, sx: wp.x, sy: wp.y };
+          }
+          // 'breach' resolves during travel via the door-plan primitive
+        }
+        if (u.orders.flash || u.orders.wall) return; // opTick runs these to completion
+        p.stage = 'wait';
+        p.waitT = Math.round((wp.wait || 0) * 10);
+        return;
+      }
+      if (p.stage === 'wait') {
+        if (p.waitT > 0) { p.waitT--; return; }
+        if (wp.tag === 'hold-for-orders') {
+          p.stage = 'hold';
+          if (!c.pause) c.pause = { kind: 'hold-for-orders', opIds: [] };
+          c.pause.opIds.push(u.id);
+          log(st, '◆ ' + u.name + ' in position — REQUESTING ORDERS.');
+          st.sfx.push({ k: 'radio' });
+          return;
+        }
+        cmdAdvance(p);
+        return;
+      }
+      // stage 'hold': window open — only a 'proceed' order moves this operator
+    });
+  }
+
+  function cmdCheckAllDone(st, c) {
+    if (c.allDone) return;
+    var all = true;
+    st.units.forEach(function (u) {
+      if (u.side !== 'op' || u.dead) return;
+      var p = c.prog[u.id];
+      if (p && !p.done) all = false;
+    });
+    if (all) { c.allDone = true; log(st, 'All commander plans complete.'); }
   }
 
   // ---------- main tick ----------
   function runTick(st) {
     if (st.over) return;
+    if (st.cmd) {
+      if (st.cmd.phase !== 'executing') return; // planning — world holds
+      if (st.cmd.pause) return;                 // decision point open — world holds
+    }
     st.tick++;
     // fx decay
     for (var i = st.shots.length - 1; i >= 0; i--) if (--st.shots[i].ttl <= 0) st.shots.splice(i, 1);
@@ -1083,6 +1287,7 @@ var Sim = (function () {
     for (i = st.boomFx.length - 1; i >= 0; i--) if (--st.boomFx[i].ttl <= 0) st.boomFx.splice(i, 1);
     for (i = st.pings.length - 1; i >= 0; i--) if (st.tick - st.pings[i].tick > 60) st.pings.splice(i, 1);
     flightsTick(st);
+    if (st.cmd) cmdTick(st);
     st.units.forEach(function (u) {
       if (u.dead) return;
       if (u.stun > 0) { u.stun--; return; }
@@ -1105,6 +1310,7 @@ var Sim = (function () {
     DT: DT, TPT: TPT, CELL: CELL, WEAPONS: WEAPONS,
     OP_VISION: OP_VISION, EN_VISION: EN_VISION, EN_FOV: EN_FOV,
     makeState: makeState, runTick: runTick, findPath: findPath,
+    cmdOrder: cmdOrder,
     losClear: losClear, moveClear: moveClear,
     sightBlockers: sightBlockers, moveBlockers: moveBlockers,
     visibleByOps: visibleByOps, byId: byId, inRect: inRect, log: log

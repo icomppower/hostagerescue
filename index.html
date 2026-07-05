@@ -39,7 +39,31 @@
   .oprow.order { color: #ffb454; font-size: 10px; letter-spacing: 1px; }
   .hp { color: #4fd1ff; letter-spacing: 1px; }
   .warn { color: #ff4f5e; }
-  #controls { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #controls, #cmdcontrols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+  #modeBtn {
+    background: #12233c; color: #4fd1ff; border: 1px solid #27405f; border-radius: 4px;
+    padding: 4px 10px; font-family: inherit; font-size: 11px; cursor: pointer; letter-spacing: 1px;
+  }
+  #modeBtn:hover { border-color: #4fd1ff; }
+  #stage { position: relative; }
+  #banner {
+    position: absolute; top: 16px; left: 50%; transform: translateX(-50%);
+    background: rgba(10,19,34,0.95); border: 1px solid #ffb454; border-radius: 6px;
+    padding: 12px 16px; z-index: 5; min-width: 340px; display: none; font-size: 12px;
+  }
+  #banner .btitle { color: #ffb454; font-weight: 700; letter-spacing: 2px; font-size: 12px; margin-bottom: 8px; }
+  #banner .brow { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 3px 0; }
+  #banner button {
+    background: #12233c; color: #ffb454; border: 1px solid #ffb454; border-radius: 4px;
+    padding: 4px 10px; font-family: inherit; font-size: 11px; cursor: pointer;
+  }
+  #banner button:hover { background: #1c3050; }
+  #banner #bresume { color: #7d93b0; border-color: #27405f; }
+  .logline.amber { color: #ffb454; }
+  .oprow.order button.proceed {
+    background: #12233c; color: #ffb454; border: 1px solid #ffb454; border-radius: 3px;
+    padding: 1px 6px; font-family: inherit; font-size: 10px; cursor: pointer; margin-left: 6px;
+  }
   button.ctl, #execute, #doorpanel button, .dbbtn {
     background: #12233c; color: #c8d6e8; border: 1px solid #27405f; border-radius: 4px;
     padding: 7px 6px; font-family: inherit; font-size: 11px; cursor: pointer; letter-spacing: 0.5px;
@@ -75,7 +99,8 @@
 <div id="app">
   <header>
     <h1>⬢ BREACH PROTOCOL</h1>
-    <span class="sub">TURN-BASED HOSTAGE RESCUE SIM — TACTICAL MODE (WEGO)</span>
+    <span class="sub" id="modeSub">TACTICAL MODE (WEGO)</span>
+    <button id="modeBtn">MODE: TACTICAL ⇄</button>
     <div id="hud">
       <span id="hudTurn">TURN 1</span>
       <span id="hudClock">0.0s</span>
@@ -85,7 +110,7 @@
     </div>
   </header>
   <div id="main">
-    <div id="stage"><canvas id="view"></canvas></div>
+    <div id="stage"><div id="banner"></div><canvas id="view"></canvas></div>
     <div id="side">
       <div>
         <div class="ptitle">SQUAD — CLICK OR PRESS 1–4</div>
@@ -97,6 +122,16 @@
         <button class="ctl" id="btnFlash">FLASHBANG (F)</button>
         <button class="ctl" id="btnWall">WALL CHARGE (B)</button>
         <button class="ctl" id="btnClear" style="grid-column: span 2">CLEAR ORDERS (X)</button>
+      </div>
+      <div id="cmdcontrols" style="display:none">
+        <button class="ctl" id="btnCmdRun">LAST LEG: WALK (R)</button>
+        <button class="ctl" id="btnCmdHold">HOLD-FOR-ORDERS (H)</button>
+        <button class="ctl" id="btnCmdWait">WAIT: 0s (W)</button>
+        <button class="ctl" id="btnCmdFlash">FLASH WP (F)</button>
+        <button class="ctl" id="btnCmdWall">WALL CHARGE WP (B)</button>
+        <button class="ctl" id="btnCmdUndo">UNDO WP (X)</button>
+        <button class="ctl" id="btnCmdClear">CLEAR PLAN (C)</button>
+        <button class="ctl" id="btnSpeed">SPEED ×1</button>
       </div>
       <div id="doorpanel"></div>
       <button id="execute">▶ EXECUTE TURN</button>
@@ -127,6 +162,7 @@
 <script src="js/sim.js"></script>
 <script src="js/render.js"></script>
 <script src="js/audio.js"></script>
+<script src="js/commander.js"></script>
 <script src="js/main.js"></script>
 </body>
 </html>

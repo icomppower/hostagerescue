@@ -45,9 +45,24 @@ Deterministic seeded sim — retry the same seed to iterate on your plan, or sha
   glass smash; flashbangs (LOS-dependent stun)
 - Hostage securing + escort + extraction; ROE scoring; full debrief with score
 
+## Commander Mode (in progress — spec step 1 of 5)
+
+Toggle with the **MODE** button in the header (or `?mode=commander`). Author every
+operator's complete plan up front — waypoints, breach methods, flash/wall-charge
+actions, per-waypoint `wait` offsets (the authored timing primitive for go-code
+staggers), and `hold-for-orders` tags — then **COMMIT & EXECUTE**. Execution runs
+uninterrupted; the only legal input after commit is at a decision point (an operator
+holding for orders), and that rule is enforced in the sim core (`Sim.cmdOrder`
+rejects everything else), not just hidden in the UI. Plans drive operators through
+the same movement/action primitives Tactical Mode uses.
+
+Still to come per the spec's build order: go-code gating (Alpha/Bravo/Charlie
+release events), conditional orders (IF contact THEN …), the full trigger set +
+decision-point UI polish, and the scoring hook.
+
 ## Roadmap (later build-order steps)
 
-- Commander Mode: full pre-planned waypoint/go-code execution with decision-point pauses
+- Commander Mode steps 2–5: go-codes, conditional orders, full trigger set, scoring hook
 - Replay timeline + shareable run codes (the sim is already deterministic + order-logged-ready)
 - Operator persistence: wounds, trauma, permadeath campaign roster, memorial wall
 - Campaign layer: incident generation, org management, nemesis adaptation, daily seed
